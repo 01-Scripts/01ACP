@@ -31,6 +31,47 @@
 @date_default_timezone_set("Europe/Berlin");
 // Variablen, Flags & Co.
 $flag_stopinstall = FALSE;
+$installation_complete = FALSE;
+$installation_status_unavailable = FALSE;
+
+// Prevent the installer from changing an already installed system.
+if(is_file(__DIR__."/../01_config.php")){
+	include_once(__DIR__."/../01_config.php");
+	if(isset($host, $user, $passw, $database, $instnr)
+		&& $host !== ''
+		&& $database !== ''
+		&& ctype_digit((string)$instnr)){
+		mysqli_report(MYSQLI_REPORT_OFF);
+		$installationCheckDb = mysqli_init();
+		if(!$installationCheckDb || !@$installationCheckDb->real_connect($host, $user, $passw, $database)){
+			$installation_status_unavailable = TRUE;
+		}
+		else{
+			$settingsTable = "01_".$instnr."_settings";
+			$settingsResult = @$installationCheckDb->query("SELECT wert FROM `".$settingsTable."` WHERE idname = 'installed' LIMIT 1");
+			if($settingsResult === FALSE){
+				if($installationCheckDb->errno != 1146)
+					$installation_status_unavailable = TRUE;
+			}
+			else{
+				$settingsRow = $settingsResult->fetch_assoc();
+				if($settingsRow && (string)$settingsRow['wert'] === '1')
+					$installation_complete = TRUE;
+				$settingsResult->free();
+			}
+			$installationCheckDb->close();
+		}
+	}
+}
+
+if($installation_complete){
+	echo "<p class=\"meldung_hinweis\">Diese Installation wurde bereits abgeschlossen. Der Installer wurde gesperrt.</p>";
+	exit;
+}
+if($installation_status_unavailable){
+	echo "<p class=\"meldung_error\">Der Installationsstatus konnte nicht sicher gepr&uuml;ft werden. Bitte pr&uuml;fen Sie die Datenbankverbindung und die Konfiguration.</p>";
+	exit;
+}
 
 
 
@@ -160,10 +201,11 @@ elseif(isset($_REQUEST['step']) && $_REQUEST['step'] == 6){
 	}
 // Installation: Step 5 (MySQL-Zugangsdaten überprüfen, in Datei schreiben und MySQL-Tabellen anlegen)
 elseif(isset($_REQUEST['step']) && $_REQUEST['step'] == 5 &&
-   isset($_POST['mysql_host']) && !empty($_POST['mysql_host']) &&
-   isset($_POST['mysql_username']) && !empty($_POST['mysql_username']) &&
-   isset($_POST['mysql_datenbank']) && !empty($_POST['mysql_datenbank']) &&
-   isset($_POST['install_nummer']) && !empty($_POST['install_nummer']) &&
+   isset($_POST['mysql_host']) && is_string($_POST['mysql_host']) && !empty($_POST['mysql_host']) &&
+   isset($_POST['mysql_username']) && is_string($_POST['mysql_username']) && !empty($_POST['mysql_username']) &&
+   isset($_POST['mysql_passwort']) && is_string($_POST['mysql_passwort']) &&
+   isset($_POST['mysql_datenbank']) && is_string($_POST['mysql_datenbank']) && !empty($_POST['mysql_datenbank']) &&
+   isset($_POST['install_nummer']) && is_string($_POST['install_nummer']) && preg_match('/^[0-9]+$/D', $_POST['install_nummer']) &&
    isset($_POST['warnung_gelesen']) && $_POST['warnung_gelesen'] == 1){
 
     // Funktionen
@@ -205,23 +247,23 @@ elseif(isset($_REQUEST['step']) && $_REQUEST['step'] == 5 &&
 
 		//Zugangsdaten in Datei schreiben:
         $datei = "../01_config.php";
-		$configfile = fopen($datei,"w");
-        $writetext = "<?PHP
-\$user = \"".$_POST['mysql_username']."\";
-\$passw = \"".$_POST['mysql_passwort']."\";
-\$host = \"".$_POST['mysql_host']."\";
-\$database = \"".$_POST['mysql_datenbank']."\";
-\$instnr = \"".$_POST['install_nummer']."\";
-\$salt = \"".create_Salt()."\";
-?>";
-        $wrotez = fwrite($configfile, $writetext);
-        fclose($configfile);
-
-        @clearstatcache();
-        @chmod($datei, 0777);
+		$configfile = @fopen($datei,"w");
+		$writetext = "<?PHP\n".
+			'$user = '.var_export($_POST['mysql_username'], TRUE).";\n".
+			'$passw = '.var_export($_POST['mysql_passwort'], TRUE).";\n".
+			'$host = '.var_export($_POST['mysql_host'], TRUE).";\n".
+			'$database = '.var_export($_POST['mysql_datenbank'], TRUE).";\n".
+			'$instnr = '.var_export($_POST['install_nummer'], TRUE).";\n".
+			'$salt = '.var_export(create_Salt(), TRUE).";\n".
+			"?>";
+		$wrotez = FALSE;
+		if($configfile !== FALSE){
+			$wrotez = fwrite($configfile, $writetext);
+			fclose($configfile);
+		}
 		
 		// Weitere Ausführung
-		if($wrotez > 0){
+		if($wrotez !== FALSE && $wrotez === strlen($writetext)){
 			echo "<p class=\"meldung_ok\">Die Zugangsdaten wurden erfolgreich in die Datei ".$datei." geschrieben<br />
 					<br />
 					MySQL-Tabellen werden nun angelegt. Bitte warten...</p>";
@@ -234,7 +276,7 @@ elseif(isset($_REQUEST['step']) && $_REQUEST['step'] == 5 &&
 		// Fehlermeldung
 		else{
 			echo "<p class=\"meldung_error\"><b>Fehler:</b> Zugangsdaten konnten nicht in die Datei 
-					".$datei." geschrieben werden. Bitte &uuml;berpr&uuml;fen Sie die chmod-Schreibrechte<br />
+					".$datei." geschrieben werden. Bitte pr&uuml;fen Sie, ob der Webserver Schreibzugriff auf die Datei hat<br />
 					<a href=\"javascript:history.back();\">&laquo; Zur&uuml;ck</a></p>";
 			}
 		}
@@ -327,6 +369,7 @@ elseif(isset($_REQUEST['step']) && $_REQUEST['step'] == 3 &&
 		<td class=\"trb\" colspan=\"2\"><h2>Schreibrechte vergeben</h2>
 		Falls nicht automatisch geschehen, vergeben Sie bitte f&uuml;r folgende Dateien und Verzeichnisse per FTP-Programm die 
 		<a href=\"http://de.wikipedia.org/wiki/Chmod\" target=\"_blank\"><b>Schreibrechte 0777</b></a>.<br />
+		Die Datei <b>../01_config.php</b> muss f&uuml;r Schritt 5 vom Webserver beschreibbar sein, darf daf&uuml;r aber nicht auf 0777 gesetzt werden.<br />
 		Sollten Sie dabei Probleme haben schlagen Sie bitte im Handbuch Ihres FTP-Programms nach oder Fragen Sie unter Nennung Ihres Programms
         im <a href=\"http://forum.01-scripts.de\" target=\"_blank\">Supportforum</a> nach.<br />
 		<br />
@@ -334,7 +377,7 @@ elseif(isset($_REQUEST['step']) && $_REQUEST['step'] == 3 &&
 		</td>
 	</tr>";
 	
-	$chmodfiles = array("cache/","../01_config.php","../01files/","../01pics/","../01pics/catpics/");
+	$chmodfiles = array("cache/","../01files/","../01pics/","../01pics/catpics/");
 	
 	foreach($chmodfiles as $datei){
 		clearstatcache();  
